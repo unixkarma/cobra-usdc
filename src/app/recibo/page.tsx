@@ -1,0 +1,176 @@
+import { coinPriceAt } from "@/lib/coingecko";
+import { fmtFiat, fmtToken, short } from "@/lib/format";
+import { GRACE_MS } from "@/lib/policy";
+import { open } from "@/lib/sign";
+import { cluster, explorerAccount, explorerTx, knownByMint, verifySignature } from "@/lib/solana";
+import type { Quote } from "@/lib/types";
+import PrintButton from "./print-button";
+
+export const metadata = { title: "Comprobante de pago · Cobra" };
+
+const fmtDate = (ms: number) =>
+  new Date(ms).toLocaleString("es-EC", { dateStyle: "long", timeStyle: "medium", timeZone: "America/Guayaquil" });
+
+export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
+  const sp = await searchParams;
+  const qs = typeof sp.q === "string" ? sp.q : "";
+  const sig = typeof sp.sig === "string" ? sp.sig : "";
+
+  let quote: Quote;
+  try {
+    quote = open<Quote>("q", qs);
+  } catch {
+    return <Problem text="El comprobante no es válido: el enlace está incompleto, alterado o es de otra red." />;
+  }
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(sig)) return <Problem text="Falta la transacción del pago en el enlace." />;
+
+  // Se pide exactamente la transacción del enlace y se vuelve a comprobar cada vez que se abre.
+  const v = await verifySignature(sig, {
+    reference: quote.reference,
+    recipient: quote.charge.recipient,
+    amountRaw: BigInt(quote.amountRaw),
+    mint: quote.token.mint,
+  }).catch(() => null);
+  if (!v) return <Problem text="Todavía no encontramos esta transacción finalizada en Solana. Espera unos segundos y recarga." />;
+
+  const c = quote.charge;
+  const net = cluster();
+  const known = knownByMint(quote.token.mint, net);
+  const late = v.blockTime !== null && v.blockTime * 1000 > quote.expiresAt + GRACE_MS;
+  const marketAtPayment = known && v.blockTime ? await coinPriceAt(known.coinId, c.fiat, v.blockTime) : null;
+  const receivedTokens = Number(v.received) / 10 ** quote.token.decimals;
+  const selfPay = v.sender === c.recipient || v.feePayer === c.recipient;
+  const recibido = `+${receivedTokens.toLocaleString("es-EC", { maximumFractionDigits: quote.token.decimals })} ${quote.token.symbol}`;
+
+  // Panel "Cómo lo verificamos": cada línea es algo que el servidor comprobó recién, con su prueba.
+  const checks: { ok: boolean; text: React.ReactNode }[] = [
+    { ok: true, text: "El enlace del cobro tiene su sello intacto: nadie cambió el monto, el token ni la billetera." },
+    {
+      ok: v.succeeded,
+      text: (
+        <>
+          La transacción existe, no falló y está <b>finalizada</b> en Solana {net === "devnet" ? "devnet" : ""} (bloque{" "}
+          {v.slot.toLocaleString("es-EC")}).{" "}
+          <a className="underline" href={explorerTx(v.signature)} target="_blank" rel="noreferrer">
+            Ver en Solscan
+          </a>
+        </>
+      ),
+    },
+    { ok: v.hasReference, text: "Lleva la referencia única de este cobro." },
+    {
+      ok: v.ourReferences === 1,
+      text: "Paga un solo cobro: la misma transacción no se puede usar para dos comprobantes.",
+    },
+    {
+      ok: v.received >= BigInt(quote.amountRaw),
+      text: (
+        <>
+          La billetera del negocio{" "}
+          <a className="font-mono underline" href={explorerAccount(c.recipient)} target="_blank" rel="noreferrer">
+            {short(c.recipient)}
+          </a>{" "}
+          recibió {recibido}
+          {quote.token.mint ? (
+            <>
+              {" "}
+              (token <span className="font-mono">{short(quote.token.mint)}</span>)
+            </>
+          ) : null}
+          . Se pidieron {fmtToken(quote.amount)}.
+        </>
+      ),
+    },
+    {
+      ok: !late,
+      text: late
+        ? "Se pagó después de que venció el precio fijo: la tasa acordada ya no corresponde al mercado."
+        : "Se pagó dentro de los 10 minutos del precio fijo.",
+    },
+  ];
+  const allOk = v.ok && !late;
+
+  const rows: [string, React.ReactNode][] = [
+    ["Negocio (declarado)", c.merchant],
+    ["Concepto", c.concept],
+    ["Precio acordado", fmtFiat(c.amount, c.fiat)],
+    ["Pagado con", `${fmtToken(quote.amount)} ${quote.token.symbol}`],
+    ["Tasa usada (cotización)", `1 ${quote.token.symbol} = ${fmtFiat(quote.rate, c.fiat)}`],
+    ["Fuente de la tasa", quote.rateSource],
+    ["Cotizado el", fmtDate(quote.quotedAt)],
+    ["Pagado el", v.blockTime ? fmtDate(v.blockTime * 1000) : "—"],
+  ];
+  if (marketAtPayment)
+    rows.push([
+      "Precio de mercado al pagar",
+      `1 ${quote.token.symbol} = ${fmtFiat(marketAtPayment, c.fiat)} (CoinGecko, dato más cercano a la hora del pago)`,
+    ]);
+  rows.push(
+    ["Billetera del negocio", <Mono key="r">{c.recipient}</Mono>],
+    ["Quién entregó el dinero", v.sender ? <Mono key="s">{v.sender}</Mono> : "—"],
+    ["Pagó la comisión de red", <Mono key="p">{v.feePayer}</Mono>],
+    ["Transacción", <Mono key="t">{v.signature}</Mono>],
+    ["Red", net === "devnet" ? "Solana devnet (pruebas, sin valor real)" : "Solana"],
+  );
+
+  return (
+    <div className="space-y-6">
+      <header className="space-y-1">
+        <p className={`text-sm font-medium ${allOk ? "text-emerald-300" : "text-red-300"}`}>
+          {allOk ? "✓ Pago verificado en la red de Solana" : v.ok ? "⚠ Pago recibido fuera de plazo" : "✗ Este pago no cumple lo pedido"}
+        </p>
+        <h1 className="text-2xl font-semibold">Comprobante de pago</h1>
+        <p className="text-sm text-violet-100/75">
+          Respaldo para tu contabilidad. No es una factura electrónica. El nombre del negocio lo escribe quien crea el cobro:
+          lo que garantiza este comprobante es el pago a la billetera indicada.
+        </p>
+      </header>
+
+      {selfPay && (
+        <p className="rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200">
+          ⚠ La billetera que pagó es la misma que cobró. Este comprobante no prueba que un cliente haya pagado a un negocio.
+        </p>
+      )}
+
+      <section className="space-y-2 rounded-2xl border border-white/10 bg-white/5 shadow-xl shadow-black/20 backdrop-blur p-4">
+        <h2 className="font-semibold">Cómo lo verificamos</h2>
+        <p className="text-xs text-violet-200/60">Se comprueba de nuevo cada vez que abres esta página.</p>
+        <ul className="space-y-2 text-sm">
+          {checks.map((ch, i) => (
+            <li key={i} className="flex gap-2">
+              <span className={ch.ok ? "text-emerald-300" : "text-red-300"}>{ch.ok ? "✓" : "✗"}</span>
+              <span>{ch.text}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <dl className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/5 shadow-xl shadow-black/20 backdrop-blur">
+        {rows.map(([k, val]) => (
+          <div key={k} className="grid grid-cols-3 gap-3 px-4 py-3 text-sm">
+            <dt className="text-violet-200/60">{k}</dt>
+            <dd className="col-span-2">{val}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <p className="text-xs text-violet-200/60">
+        Precios: <a className="underline" href="https://www.coingecko.com/en/api">Data by CoinGecko API</a>.
+      </p>
+      <PrintButton />
+    </div>
+  );
+}
+
+function Mono({ children }: { children: React.ReactNode }) {
+  return <span className="break-all font-mono text-xs">{children}</span>;
+}
+
+function Problem({ text }: { text: string }) {
+  return (
+    <div className="space-y-2">
+      <h1 className="text-2xl font-semibold">Comprobante</h1>
+      <p className="text-violet-100/75">{text}</p>
+    </div>
+  );
+}
