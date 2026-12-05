@@ -45,14 +45,14 @@ export default function Home() {
     : "#";
 
   return (
-    <div className="wide grid gap-10 lg:items-center lg:grid-cols-2 lg:gap-16">
+    <div className="wide grid w-full gap-10 lg:items-center lg:grid-cols-2 lg:gap-16">
       <header className="space-y-4">
         <h1 className="text-3xl font-semibold tracking-tight lg:text-5xl lg:leading-tight">Cobra en tu moneda. Recibe en Solana.</h1>
         <p className="text-violet-100/75 lg:text-lg">
           Pones el precio en dólares, pesos o soles. Tu cliente paga con la cripto que tenga, después de ver un semáforo
           que le avisa si ese token es riesgoso. Tú recibes el pago en tu billetera y un comprobante para tu contador.
         </p>
-        <Doodle className="mx-auto w-full max-w-md pt-4 lg:max-w-none" />
+        <Doodle className="pt-6" />
       </header>
 
       <div className="space-y-6">
