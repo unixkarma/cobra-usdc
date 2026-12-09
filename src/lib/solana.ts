@@ -117,7 +117,18 @@ export function solanaPayUrl(p: {
   return `solana:${p.recipient}?${q.toString().replace(/\+/g, "%20")}`;
 }
 
-export type Expected = { reference: string; recipient: string; amountRaw: bigint; mint: string | null };
+export type Expected = {
+  reference: string;
+  recipient: string;
+  amountRaw: bigint;
+  mint: string | null;
+  /** Ventana válida del pago (ms): desde que se cotizó hasta el vencimiento con gracia. */
+  from: number;
+  to: number;
+};
+
+/** Cómo se reconoció el pago: por la referencia de Solana Pay o, si la billetera la quitó, por el monto exacto. */
+export type MatchedBy = "referencia" | "monto" | null;
 
 /** Resultado de revisar una transacción: cada campo es algo que se comprobó en la cadena. */
 export type Verified = {
@@ -127,8 +138,9 @@ export type Verified = {
   ok: boolean;
   succeeded: boolean;
   hasReference: boolean;
-  /** Cuántas referencias selladas por este servidor trae la transacción (tiene que ser 1). */
+  /** Cuántas referencias selladas por este servidor trae la transacción (1 con referencia, 0 por monto). */
   ourReferences: number;
+  matchedBy: MatchedBy;
   received: bigint;
   /** Quien firmó y pagó la comisión de red. */
   feePayer: string;
@@ -143,6 +155,13 @@ export function verifyTx(tx: ParsedTransactionWithMeta, signature: string, e: Ex
   const hasReference = keys.some((k) => k.toBase58() === e.reference);
   const ourReferences = keys.filter((k) => isOurReference(k)).length;
   const { received, sender } = flows(tx, e.recipient, e.mint);
+  const t = (tx.blockTime ?? 0) * 1000;
+  // Algunas billeteras (Phantom al escanear el QR) mandan el pago sin la referencia.
+  // Entonces vale solo si el monto es EXACTO (cada cotización lleva unas unidades al azar),
+  // si no trae referencias de otros cobros y si se pagó dentro del plazo.
+  const byAmount = !hasReference && ourReferences === 0 && received === e.amountRaw && t >= e.from - 60_000 && t <= e.to;
+  const byReference = hasReference && ourReferences === 1 && received >= e.amountRaw;
+  const matchedBy: MatchedBy = byReference ? "referencia" : byAmount ? "monto" : null;
   return {
     signature,
     slot: tx.slot,
@@ -150,10 +169,11 @@ export function verifyTx(tx: ParsedTransactionWithMeta, signature: string, e: Ex
     succeeded,
     hasReference,
     ourReferences,
+    matchedBy,
     received,
     feePayer: keys[0]?.toBase58() ?? "",
     sender,
-    ok: succeeded && hasReference && ourReferences === 1 && e.amountRaw > BigInt(0) && received >= e.amountRaw,
+    ok: succeeded && e.amountRaw > BigInt(0) && matchedBy !== null,
   };
 }
 
@@ -164,28 +184,60 @@ export async function verifySignature(signature: string, e: Expected): Promise<V
 }
 
 /**
- * Página de pago: busca transacciones con la referencia del cobro (hasta 300, en páginas de 100,
- * con una sola llamada por página para leerlas) y devuelve la primera que cumpla todo.
+ * Página de pago: primero busca por la referencia de Solana Pay (hasta 300 transacciones);
+ * si no aparece, revisa los pagos recientes a la billetera del comercio buscando el monto exacto.
  */
 export async function findPayment(e: Expected): Promise<Verified | null> {
+  return (await findByReference(e)) ?? (await findByAmount(e));
+}
+
+async function checkSigs(conn: Connection, sigs: { signature: string }[], e: Expected): Promise<Verified | null> {
+  // Una por una: varios RPC gratuitos no aceptan pedidos en lote.
+  for (const { signature } of sigs) {
+    const tx = await conn.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: COMMITMENT });
+    if (!tx) continue;
+    const v = verifyTx(tx, signature, e);
+    if (v.ok) return v;
+  }
+  return null;
+}
+
+async function findByReference(e: Expected): Promise<Verified | null> {
   const conn = connection();
   const ref = new PublicKey(e.reference);
   let before: string | undefined;
   for (let page = 0; page < 3; page++) {
     const sigs = (await conn.getSignaturesForAddress(ref, { limit: 100, before }, COMMITMENT)).filter((s) => !s.err);
-    if (!sigs.length) return null;
-    const txs = await conn.getParsedTransactions(
-      sigs.map((s) => s.signature),
-      { maxSupportedTransactionVersion: 0, commitment: COMMITMENT },
-    );
-    for (let i = 0; i < txs.length; i++) {
-      const tx = txs[i];
-      if (!tx) continue;
-      const v = verifyTx(tx, sigs[i].signature, e);
-      if (v.ok) return v;
-    }
-    before = sigs[sigs.length - 1].signature;
+    const found = await checkSigs(conn, sigs, e);
+    if (found) return found;
     if (sigs.length < 100) return null;
+    before = sigs[sigs.length - 1].signature;
+  }
+  return null;
+}
+
+const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+
+/** Cuenta de token asociada (ATA) del dueño, para el programa de token clásico o Token-2022. */
+function ata(owner: string, mint: string, program: string) {
+  return PublicKey.findProgramAddressSync(
+    [new PublicKey(owner).toBuffer(), new PublicKey(program).toBuffer(), new PublicKey(mint).toBuffer()],
+    ATA_PROGRAM,
+  )[0];
+}
+
+/** Pagos recientes a la billetera (SOL) o a su cuenta de token (USDC y otros) dentro del plazo. */
+async function findByAmount(e: Expected): Promise<Verified | null> {
+  const conn = connection();
+  const addrs = e.mint
+    ? [ata(e.recipient, e.mint, TOKEN_PROGRAM), ata(e.recipient, e.mint, TOKEN_2022_PROGRAM)]
+    : [new PublicKey(e.recipient)];
+  for (const addr of addrs) {
+    const sigs = (await conn.getSignaturesForAddress(addr, { limit: 50 }, COMMITMENT)).filter(
+      (s) => !s.err && (s.blockTime ?? 0) * 1000 >= e.from - 60_000,
+    );
+    const found = await checkSigs(conn, sigs, e);
+    if (found) return found;
   }
   return null;
 }

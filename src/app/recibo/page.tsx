@@ -30,6 +30,8 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
     recipient: quote.charge.recipient,
     amountRaw: BigInt(quote.amountRaw),
     mint: quote.token.mint,
+    from: quote.quotedAt,
+    to: quote.expiresAt + GRACE_MS,
   }).catch(() => null);
   if (!v) return <Problem text="Todavía no encontramos esta transacción finalizada en Solana. Espera unos segundos y recarga." />;
 
@@ -57,11 +59,21 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
         </>
       ),
     },
-    { ok: v.hasReference, text: "Lleva la referencia única de este cobro." },
-    {
-      ok: v.ourReferences === 1,
-      text: "Paga un solo cobro: la misma transacción no se puede usar para dos comprobantes.",
-    },
+    ...(v.matchedBy === "monto"
+      ? [
+          {
+            ok: true,
+            text: "La billetera envió el pago sin la referencia de Solana Pay, así que lo identificamos por el monto exacto de esta cotización (con decimales únicos), pagado dentro del plazo.",
+          },
+          { ok: v.ourReferences === 0, text: "No lleva referencias de otros cobros." },
+        ]
+      : [
+          { ok: v.hasReference, text: "Lleva la referencia única de este cobro." },
+          {
+            ok: v.ourReferences === 1,
+            text: "Paga un solo cobro: la misma transacción no se puede usar para dos comprobantes.",
+          },
+        ]),
     {
       ok: v.received >= BigInt(quote.amountRaw),
       text: (

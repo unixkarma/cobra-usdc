@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import BigNumber from "bignumber.js";
 import { checkToken, coinPrice, fiatPerUsd, type TokenCheck } from "@/lib/coingecko";
 import { newReference, open, seal } from "@/lib/sign";
@@ -72,7 +73,10 @@ export async function POST(req: Request) {
 
     // Redondeo hacia arriba para que el comercio nunca reciba de menos.
     const shown = Math.min(token.decimals, 6);
-    const amount = new BigNumber(charge.amount).div(rate).decimalPlaces(shown, BigNumber.ROUND_UP);
+    // Más 1–99 unidades al azar en el último decimal: hace único el monto, para reconocer el pago
+    // aunque la billetera quite la referencia (en SOL son menos de 0,0001 SOL).
+    const salt = new BigNumber(randomInt(1, 100)).shiftedBy(-shown);
+    const amount = new BigNumber(charge.amount).div(rate).decimalPlaces(shown, BigNumber.ROUND_UP).plus(salt);
     const amountRaw = amount.shiftedBy(token.decimals).integerValue(BigNumber.ROUND_UP);
     if (!amountRaw.gt(0)) return Response.json({ error: "El monto es demasiado chico para ese token." }, { status: 400 });
 

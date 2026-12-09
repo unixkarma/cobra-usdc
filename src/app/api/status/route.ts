@@ -18,6 +18,8 @@ export async function GET(req: Request) {
       recipient: quote.charge.recipient,
       amountRaw: BigInt(quote.amountRaw),
       mint: quote.token.mint,
+      from: quote.quotedAt,
+      to: quote.expiresAt + GRACE_MS,
     });
     if (!paid) return Response.json({ paid: false, expired: Date.now() > quote.expiresAt + GRACE_MS });
     const late = paid.blockTime !== null && paid.blockTime * 1000 > quote.expiresAt + GRACE_MS;
