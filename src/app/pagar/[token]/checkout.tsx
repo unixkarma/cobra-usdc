@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
 import type { Charge, Quote } from "@/lib/types";
 import { fmtFiat, fmtToken, LIGHT_STYLE, short } from "@/lib/format";
+import { PAGO_ACTIVO } from "../../home-logo";
 
 type Check = { light: "verde" | "amarillo" | "rojo"; reasons: string[]; symbol: string; name: string };
 type QuoteRes = { quote: string; details: Quote; url: string; check: Check | null };
@@ -52,6 +53,15 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
       if (id === lastQuote.current) setLoading(false);
     }
   }
+
+  // Avisa al logo de inicio que hay un precio fijo activo, para que pida confirmación antes de salir.
+  useEffect(() => {
+    if (!q) return;
+    document.documentElement.dataset[PAGO_ACTIVO] = "1";
+    return () => {
+      delete document.documentElement.dataset[PAGO_ACTIVO];
+    };
+  }, [q]);
 
   // QR cuando hay cotización aceptada
   useEffect(() => {
