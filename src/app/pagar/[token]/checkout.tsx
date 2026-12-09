@@ -19,7 +19,9 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
   const [accepted, setAccepted] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const polling = useRef(false);
+  const [netError, setNetError] = useState(false);
+  // Número del último pedido de precio: si llega tarde la respuesta de uno anterior, se descarta.
+  const lastQuote = useRef(0);
   const router = useRouter();
 
   async function quote(pay: string) {
@@ -30,17 +32,25 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
     setQ(null);
     setQr(null);
     setAccepted(false);
-    const res = await fetch("/api/quote", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ charge: chargeToken, pay }),
-    });
-    const data = await res.json();
-    setLoading(false);
-    if (res.status === 422 && data.blocked) return setBlocked(data.check);
-    if (!res.ok) return setError(data.error ?? "No se pudo calcular el precio.");
-    setQ(data);
-    if (data.details.light === "verde") setAccepted(true);
+    setNetError(false);
+    const id = ++lastQuote.current;
+    try {
+      const res = await fetch("/api/quote", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ charge: chargeToken, pay }),
+      });
+      const data = await res.json();
+      if (id !== lastQuote.current) return;
+      if (res.status === 422 && data.blocked) return setBlocked(data.check);
+      if (!res.ok) return setError(data.error ?? "No se pudo calcular el precio.");
+      setQ(data);
+      if (data.details.light === "verde") setAccepted(true);
+    } catch {
+      if (id === lastQuote.current) setError("No pudimos conectar. Revisa tu internet e intenta de nuevo.");
+    } finally {
+      if (id === lastQuote.current) setLoading(false);
+    }
   }
 
   // QR cuando hay cotización aceptada
@@ -57,24 +67,31 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
   // Preguntar si ya llegó el pago
   useEffect(() => {
     if (!q || !accepted) return;
-    polling.current = true;
     let stop = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      if (stop) return;
+      let wait = 3000;
       try {
         const res = await fetch(`/api/status?q=${encodeURIComponent(q.quote)}`);
         const data = await res.json();
+        if (stop) return;
         if (data.paid) {
           router.push(`/recibo?q=${encodeURIComponent(q.quote)}&sig=${data.signature}`);
           return;
         }
-      } catch {}
-      setTimeout(tick, 3000);
+        setNetError(!res.ok);
+        // Precio vencido hace rato: se sigue buscando por si el pago entró tarde, pero más despacio.
+        if (data.expired) wait = 15000;
+      } catch {
+        if (stop) return;
+        setNetError(true);
+      }
+      timer = setTimeout(tick, wait);
     };
     tick();
     return () => {
       stop = true;
-      polling.current = false;
+      clearTimeout(timer);
     };
   }, [q, accepted, router]);
 
@@ -187,9 +204,14 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
               Entiendo el riesgo, quiero pagar igual
             </button>
           ) : left === 0 ? (
-            <button className="btn w-full" onClick={() => quote(choice!)}>
-              El precio venció. Calcular de nuevo
-            </button>
+            <div className="space-y-2 text-center">
+              <button className="btn w-full" onClick={() => quote(choice!)}>
+                El precio venció. Calcular de nuevo
+              </button>
+              <p className="text-xs text-violet-200/60">
+                Si ya pagaste, no toques nada: seguimos buscando tu pago y te llevamos al comprobante.
+              </p>
+            </div>
           ) : (
             <div className="space-y-3 text-center">
               {qr && (
@@ -207,6 +229,11 @@ export default function Checkout({ chargeToken, charge }: { chargeToken: string;
                 Abrir en mi billetera
               </a>
               <p className="animate-pulse text-sm text-violet-200/60">Esperando el pago…</p>
+              {netError && (
+                <p className="text-xs text-amber-200">
+                  No pudimos consultar la red en este momento. Seguimos intentando; si ya pagaste, tu pago no se pierde.
+                </p>
+              )}
             </div>
           )}
         </section>

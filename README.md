@@ -1,12 +1,59 @@
 # Cobra
 
-**Cobra en tu moneda. Recibe en Solana.**
+**Cobra en tu moneda. Recibe en Solana.** · **Charge in your currency. Get paid on Solana.**
 
-Cobra es una app para que un negocio pequeño de Latinoamérica cobre en cripto sin saber de cripto.
-El comercio pone el precio en su moneda local, le manda un enlace al cliente, y el cliente paga desde
-su billetera de Solana con el token que tenga. Antes de pagar con un token raro, Cobra le muestra un
-**semáforo de riesgo** que explica en español simple si ese token es peligroso para el negocio.
-Al final, el comercio recibe el pago directo en su billetera y un **comprobante** listo para su contador.
+Demo: <https://cobra-usdc.vercel.app>
+
+Built for the Long Tail hackathon (CoinGecko + Superteam), Consumer Apps track.
+
+## In English (short version)
+
+Cobra lets a small Latin American business charge in crypto without knowing crypto. The interface is in Spanish.
+
+**Who would use it next week.** Sofía sells handmade bags in Córdoba, Argentina. Some customers abroad, and more
+and more locals, ask to pay in USDC because the peso keeps losing value. Today she sends her wallet address over
+WhatsApp, converts the price by hand and cannot tell if a payment arrived. With Cobra she types "45.000 ARS",
+sends one link, and gets 27.70 USDC in her wallet plus a receipt for her accountant showing the rate used.
+
+1. The merchant types a price in local currency (USD, MXN, COP, PEN, CLP, ARS or BRL) and gets a payment link to
+   share over WhatsApp.
+2. The customer pays from any Solana wallet with USDC, SOL or, if the merchant allows it, any other Solana token.
+3. Before paying with another token, the customer sees a **risk traffic light** in plain Spanish. It is built from
+   CoinGecko onchain data plus a direct read of the token mint. Dangerous tokens are blocked.
+4. The price is locked for 10 minutes and shown as a Solana Pay QR code.
+5. Cobra finds the payment on chain by its unique reference and shows a **receipt** for the merchant's accountant,
+   with the quoted rate and the CoinGecko market price at the time of payment.
+
+Funds go straight from the customer's wallet to the merchant's wallet. Cobra never holds money or keys, and it has
+no database: charges and quotes travel inside the link, signed with HMAC.
+
+### How CoinGecko is used
+
+| Endpoint | Used for |
+| --- | --- |
+| `/exchange_rates` | Converting the local-currency price to USD |
+| `/simple/price` | USDC and SOL price in the merchant's currency |
+| `/onchain/networks/solana/tokens/{mint}` | Price, liquidity and 24 h volume of any Solana token |
+| `/onchain/networks/solana/tokens/{mint}/info` | Honeypot flag, mint and freeze authority, top-10 holder share, trust score |
+| `/coins/markets` | 24 h price change, for the volatility warning |
+| `/coins/{id}/market_chart/range` | Market price at the time of payment, printed on the receipt |
+
+### How Solana is used
+
+- Solana Pay transfer requests (link and QR) with a unique reference per quote.
+- The server looks up the reference on chain and checks recipient, token and amount at `finalized` commitment.
+- The token mint is read on chain to reject Token-2022 extensions that could take or freeze the merchant's funds.
+
+---
+
+## Para quién es
+
+Para negocios chicos que ya reciben pedidos de pago en cripto y hoy lo resuelven a mano: pasan su dirección por
+WhatsApp, convierten el precio con la calculadora y no saben si el pago llegó. Sobre todo en países donde la moneda
+local pierde valor, como Argentina, o donde llegan clientes del exterior.
+
+Ejemplo: Sofía vende carteras hechas a mano en Córdoba. Pone "45.000 ARS", manda un solo enlace y recibe
+27,70 USDC en su billetera, con un comprobante que muestra la tasa usada para su contador.
 
 ## Cómo funciona
 
@@ -16,19 +63,47 @@ Al final, el comercio recibe el pago directo en su billetera y un **comprobante*
 3. **Semáforo de riesgo.** Para otros tokens, Cobra revisa los datos onchain de CoinGecko y la cuenta del token en la cadena:
    - 🔴 **Rojo (bloquea):** sin precio confiable, marcado como trampa (honeypot), el creador puede congelar saldos,
      liquidez menor a USD 100 000, pago demasiado grande para la liquidez, o 10 billeteras con más del 80 %.
-   - 🟡 **Amarillo (avisa):** el creador puede emitir más tokens, liquidez baja, concentración alta,
-     puntaje de confianza bajo o movimiento de más del 10 % en 24 h.
-   - 🟢 **Verde:** liquidez suficiente y sin señales de riesgo.
+   - 🟡 **Amarillo (avisa):** el negocio recibe ese token y no dólares. Además avisa si el creador puede emitir más
+     tokens, si la liquidez es baja, si la concentración es alta, si el puntaje de confianza es bajo o si el precio
+     se movió más del 10 % en 24 h.
+   - 🟢 **Verde:** USDC y SOL.
    - Si no se puede revisar el token, el resultado es rojo, nunca verde.
 4. **Precio fijo por 10 minutos.** Se convierte el monto al token con precios de CoinGecko y se arma un
    enlace/QR de **Solana Pay** con una referencia única.
 5. **Confirmación automática.** La página de pago consulta la red cada pocos segundos, busca la transacción
-   por su referencia y verifica destinatario, token y monto exactos.
-6. **Comprobante.** `/recibo` muestra el pago con el valor en moneda local, la firma de la transacción y un
-   botón para imprimir o guardar en PDF.
+   por su referencia y verifica destinatario, token y monto.
+6. **Comprobante.** `/recibo` muestra el pago con el valor en moneda local, la tasa cotizada, el precio de mercado
+   al momento del pago, la firma de la transacción y un botón para imprimir o guardar en PDF.
 
-No hay base de datos: los cobros y las cotizaciones viajan firmados (HMAC con `CHARGE_SECRET`) dentro del
-propio enlace, así que nadie puede cambiar el monto ni la billetera de destino.
+## Seguridad
+
+Lo que está implementado hoy:
+
+- **Sin custodia.** El pago va directo de la billetera del cliente a la del comercio. Cobra no guarda dinero,
+  claves ni frases secretas, y solo pide la dirección pública del comercio.
+- **Enlaces firmados.** Cobros y cotizaciones llevan un sello HMAC-SHA256. El sello cubre el tipo de enlace y la
+  red, así que un enlace de devnet no vale en mainnet. Están firmados, no cifrados: quien tenga el enlace puede leerlo.
+- **Referencia sellada.** Cada cotización tiene una referencia propia que el servidor reconoce. Una transacción
+  solo vale si lleva exactamente una, para que el mismo pago no sirva para dos comprobantes.
+- **Verificación en la cadena.** El comprobante vuelve a comprobar la transacción exacta cada vez que se abre:
+  que no falló, que está finalizada y que la billetera del comercio recibió al menos lo pedido en el token pedido.
+- **Vencimiento.** El precio vale 10 minutos, con 2 minutos de gracia. Un pago posterior se marca "fuera de plazo".
+- **Tokens peligrosos bloqueados.** Se rechazan los tokens Token-2022 con delegado permanente, gancho de
+  transferencia, comisión por transferencia, cuentas congeladas por defecto, pausa o no transferibles.
+- **Billetera del comercio validada.** Se rechazan direcciones que no son una billetera normal (cuentas de token
+  o direcciones derivadas), porque el dinero podría perderse.
+- **Avisos al cliente.** La página de pago muestra la billetera de destino y avisa que el nombre del negocio no
+  está verificado. El comprobante advierte si quien pagó es la misma billetera que cobró.
+- **Cabeceras.** Content-Security-Policy, bloqueo de marcos (`frame-ancestors 'none'`), `no-referrer` y
+  `noindex` en las páginas de pago y comprobante.
+- **Clave de CoinGecko solo en el servidor.** Nunca llega al navegador.
+
+Límites conocidos:
+
+- No hay límite de pedidos por dirección IP.
+- Si no se define `SOLANA_RPC_URL`, se usa el RPC público de Solana, que limita la cantidad de consultas.
+- El nombre del negocio lo escribe quien crea el cobro. El comprobante garantiza el pago a una billetera, no la
+  identidad del negocio, y no es una factura electrónica.
 
 ## Tecnología
 
@@ -69,3 +144,5 @@ Abre <http://localhost:3000>.
 ## Desplegar
 
 El proyecto está listo para Vercel: importa el repo y define las mismas variables de entorno en el proyecto.
+
+Precios: [Data by CoinGecko API](https://www.coingecko.com/en/api).

@@ -29,15 +29,21 @@ export default function Home() {
     setBusy(true);
     setErrors([]);
     setLink(null);
-    const res = await fetch("/api/charges", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...form, acceptOther, amount: Number(form.amount.replace(",", ".")) }),
-    });
-    const data = await res.json();
-    setBusy(false);
-    if (!res.ok) return setErrors(data.errors ?? [data.error ?? "Algo falló"]);
-    setLink(`${window.location.origin}${data.path}`);
+    try {
+      const res = await fetch("/api/charges", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...form, acceptOther, amount: Number(form.amount.replace(",", ".")) }),
+      });
+      const data = await res.json();
+      if (!res.ok) return setErrors(data.errors ?? [data.error ?? "Algo falló"]);
+      setCopied(false);
+      setLink(`${window.location.origin}${data.path}`);
+    } catch {
+      setErrors(["No pudimos conectar. Revisa tu internet e intenta de nuevo."]);
+    } finally {
+      setBusy(false);
+    }
   }
 
   const whatsapp = link
