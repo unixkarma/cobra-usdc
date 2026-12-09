@@ -6,6 +6,13 @@ Demo: <https://cobra-usdc.vercel.app>
 
 Built for the Long Tail hackathon (CoinGecko + Superteam), Consumer Apps track.
 
+Real mainnet payment, 9 Dec 2026: 1.300 ARS charged, paid with 0,012976 SOL from Phantom, verified on chain 17
+seconds after the quote.
+
+| 1. The merchant gets a link | 2. The customer scans and pays | 3. Verified receipt |
+| --- | --- | --- |
+| ![Payment link created](docs/1-enlace.png) | ![SOL quote with QR](docs/2-pago.png) | ![Verified receipt](docs/3-comprobante.png) |
+
 ## In English (short version)
 
 Cobra lets a small Latin American business charge in crypto without knowing crypto. The interface is in Spanish.
@@ -21,7 +28,8 @@ on WhatsApp, converting the price by hand and not knowing if the payment arrived
 3. Before paying with another token, the customer sees a **risk traffic light** in plain Spanish. It is built from
    CoinGecko onchain data plus a direct read of the token mint. Dangerous tokens are blocked.
 4. The price is locked for 10 minutes and shown as a Solana Pay QR code.
-5. Cobra finds the payment on chain by its unique reference and shows a **receipt** for the merchant's accountant,
+5. Cobra finds the payment on chain by its Solana Pay reference (or, when the wallet drops it, by the exact
+   quoted amount, which carries random extra decimals) and shows a **receipt** for the merchant's accountant,
    with the quoted rate and the CoinGecko market price at the time of payment.
 
 Funds go straight from the customer's wallet to the merchant's wallet. Cobra never holds money or keys, and it has
