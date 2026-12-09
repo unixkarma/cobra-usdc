@@ -10,10 +10,10 @@ Built for the Long Tail hackathon (CoinGecko + Superteam), Consumer Apps track.
 
 Cobra lets a small Latin American business charge in crypto without knowing crypto. The interface is in Spanish.
 
-**Who would use it next week.** Sofía sells handmade bags in Córdoba, Argentina. Some customers abroad, and more
-and more locals, ask to pay in USDC because the peso keeps losing value. Today she sends her wallet address over
-WhatsApp, converts the price by hand and cannot tell if a payment arrived. With Cobra she types "45.000 ARS",
-sends one link, and gets 27.70 USDC in her wallet plus a receipt for her accountant showing the rate used.
+**Who would use it next week.** Eliana sells handmade bags in Córdoba, Argentina. Some customers abroad, and more
+and more locals, ask to pay in USDC because the peso keeps losing value. Today that means pasting a wallet address
+on WhatsApp, converting the price by hand and not knowing if the payment arrived. With Cobra, Eliana types
+"45.000 ARS", sends one link, and gets 27.70 USDC in the wallet plus a receipt for the accountant showing the rate used.
 
 1. The merchant types a price in local currency (USD, MXN, COP, PEN, CLP, ARS or BRL) and gets a payment link to
    share over WhatsApp.
@@ -52,7 +52,7 @@ Para negocios chicos que ya reciben pedidos de pago en cripto y hoy lo resuelven
 WhatsApp, convierten el precio con la calculadora y no saben si el pago llegó. Sobre todo en países donde la moneda
 local pierde valor, como Argentina, o donde llegan clientes del exterior.
 
-Ejemplo: Sofía vende carteras hechas a mano en Córdoba. Pone "45.000 ARS", manda un solo enlace y recibe
+Ejemplo: Eliana vende carteras hechas a mano en Córdoba. Pone "45.000 ARS", manda un solo enlace y recibe
 27,70 USDC en su billetera, con un comprobante que muestra la tasa usada para su contador.
 
 ## Cómo funciona
