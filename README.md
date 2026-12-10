@@ -6,12 +6,17 @@ Demo: <https://cobra-usdc.vercel.app>
 
 Built for the Long Tail hackathon (CoinGecko + Superteam), Consumer Apps track.
 
-Real mainnet payment, 9 Dec 2026: 1.300 ARS charged, paid with 0,012976 SOL from Phantom, verified on chain 17
-seconds after the quote.
+Real mainnet payments:
 
-| 1. The merchant gets a link | 2. The customer scans and pays | 3. Verified receipt |
-| --- | --- | --- |
-| ![Payment link created](docs/1-enlace.png) | ![SOL quote with QR](docs/2-pago.png) | ![Verified receipt](docs/3-comprobante.png) |
+- 9 Dec 2026: 1.300 ARS charged, paid with 0,012976 SOL from Phantom, verified on chain 17 seconds after the quote.
+- 10 Dec 2026: 800 ARS charged, paid with 0,49259 USDC from Phantom
+  ([transaction](https://solscan.io/tx/2idF9TxFXfipNPi9gXp5W2rCtBJgPe2sH9SML24FpPA7f4so47D9DvSSoYGrnmpQKk3ZBhkbzmV3Yb6pEmm5J2qN)).
+  Phantom dropped the Solana Pay reference, so Cobra matched the payment by its unique amount and shows the receipt
+  in amber, asking the merchant to confirm it in their wallet.
+
+| 1. The merchant gets a link | 2. Risk light (CoinGecko) | 3. The customer scans and pays | 4. Receipt |
+| --- | --- | --- | --- |
+| ![Payment link created](docs/1-enlace.png) | ![PYUSD blocked in red](docs/2-semaforo.png) | ![USDC quote with QR](docs/3-pago.png) | ![Receipt matched by amount](docs/4-comprobante.png) |
 
 ## In English (short version)
 
