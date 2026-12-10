@@ -62,6 +62,11 @@ export async function POST(req: Request) {
       if (!chain.ok) {
         check = { ...cg, light: "rojo", reasons: [...chain.problems, ...cg.reasons] };
       }
+      // Un token cualquiera puede llamarse "USDC": si imita a USDC o SOL sin serlo, se bloquea.
+      const sym = (cg.symbol ?? "").trim().toUpperCase();
+      const realMints = [KNOWN.USDC.mint?.[c], WSOL_MINT];
+      if (["USDC", "SOL", "WSOL"].includes(sym) && !realMints.includes(pay))
+        check = { ...check, light: "rojo", reasons: [`Se hace llamar ${cg.symbol} pero no es el ${cg.symbol} real: es una imitación.`, ...check.reasons] };
       if (check.light === "rojo") return Response.json({ blocked: true, check }, { status: 422 });
       rate = check.priceUsd / usdPerFiat;
       rateSource = "CoinGecko onchain (precio en pools de Solana) + /exchange_rates";

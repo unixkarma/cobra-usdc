@@ -101,12 +101,17 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
     },
   ];
   const allOk = v.ok && !late;
+  // Por monto no es prueba única: otra cotización con la misma terminación podría coincidir.
+  const byAmount = v.matchedBy === "monto";
+  // Un token que no es USDC ni SOL puede llamarse como quiera su creador (incluso "USDC").
+  const nonStandard = !known && quote.token.mint !== null;
 
   const rows: [string, React.ReactNode][] = [
     ["Negocio (declarado)", c.merchant],
     ["Concepto", c.concept],
     ["Precio acordado", fmtFiat(c.amount, c.fiat)],
-    ["Pagado con", `${fmtToken(quote.amount)} ${quote.token.symbol}`],
+    ["Pagado con", `${fmtToken(quote.amount)} ${quote.token.symbol}${nonStandard ? " (token no estándar)" : ""}`],
+    ...(quote.token.mint ? ([["Token (dirección)", <Mono key="m">{quote.token.mint}</Mono>]] as [string, React.ReactNode][]) : []),
     ["Tasa usada (cotización)", `1 ${quote.token.symbol} = ${fmtFiat(quote.rate, c.fiat)}`],
     ["Fuente de la tasa", quote.rateSource],
     ["Cotizado el", fmtDate(quote.quotedAt)],
@@ -128,8 +133,16 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
   return (
     <div className="space-y-6">
       <header className="space-y-1">
-        <p className={`text-sm font-medium ${allOk ? "text-emerald-300" : "text-red-300"}`}>
-          {allOk ? "✓ Pago verificado en la red de Solana" : v.ok ? "⚠ Pago recibido fuera de plazo" : "✗ Este pago no cumple lo pedido"}
+        <p
+          className={`text-sm font-medium ${allOk ? (byAmount || nonStandard ? "text-amber-300" : "text-emerald-300") : "text-red-300"}`}
+        >
+          {allOk
+            ? byAmount
+              ? "✓ Pago encontrado en Solana por su monto exacto: confírmalo en tu billetera"
+              : "✓ Pago verificado en la red de Solana"
+            : v.ok
+              ? "⚠ Pago recibido fuera de plazo"
+              : "✗ Este pago no cumple lo pedido"}
         </p>
         <h1 className="text-2xl font-semibold">Comprobante de pago</h1>
         <p className="text-sm text-violet-100/75">
@@ -137,6 +150,21 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
           lo que garantiza este comprobante es el pago a la billetera indicada.
         </p>
       </header>
+
+      {allOk && byAmount && (
+        <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-100">
+          La billetera del cliente quitó la referencia única del cobro, así que este pago se reconoció por su monto exacto.
+          Eso no es prueba única: antes de entregar, revisa en tu billetera que este pago de {recibido} llegó a la hora
+          indicada y que no lo usaste ya para otro comprobante.
+        </p>
+      )}
+
+      {nonStandard && (
+        <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-100">
+          ⚠ Token no estándar: no es USDC ni SOL, aunque su nombre diga «{quote.token.symbol}». Su nombre lo elige quien lo
+          creó. Semáforo al cotizar: {quote.light}. Comprueba la dirección completa del token abajo.
+        </p>
+      )}
 
       {selfPay && (
         <p className="rounded-xl border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200">

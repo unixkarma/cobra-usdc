@@ -23,7 +23,7 @@ export const KNOWN = {
     coinId: "usd-coin",
     decimals: 6,
     mint: {
-      "mainnet-beta": "EPjFWJd5AufqSSqeM2qJJyy1ipr2gfu8Vbh7HxsRNfY",
+      "mainnet-beta": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       devnet: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
     },
   },
@@ -159,7 +159,7 @@ export function verifyTx(tx: ParsedTransactionWithMeta, signature: string, e: Ex
   // Algunas billeteras (Phantom al escanear el QR) mandan el pago sin la referencia.
   // Entonces vale solo si el monto es EXACTO (cada cotización lleva unas unidades al azar),
   // si no trae referencias de otros cobros y si se pagó dentro del plazo.
-  const byAmount = !hasReference && ourReferences === 0 && received === e.amountRaw && t >= e.from - 60_000 && t <= e.to;
+  const byAmount = !hasReference && ourReferences === 0 && received === e.amountRaw && t >= e.from && t <= e.to;
   const byReference = hasReference && ourReferences === 1 && received >= e.amountRaw;
   const matchedBy: MatchedBy = byReference ? "referencia" : byAmount ? "monto" : null;
   return {
@@ -233,9 +233,11 @@ async function findByAmount(e: Expected): Promise<Verified | null> {
     ? [ata(e.recipient, e.mint, TOKEN_PROGRAM), ata(e.recipient, e.mint, TOKEN_2022_PROGRAM)]
     : [new PublicKey(e.recipient)];
   for (const addr of addrs) {
-    const sigs = (await conn.getSignaturesForAddress(addr, { limit: 50 }, COMMITMENT)).filter(
-      (s) => !s.err && (s.blockTime ?? 0) * 1000 >= e.from - 60_000,
-    );
+    // Solo las del plazo, y como mucho 10: una billetera con mucho movimiento no debe
+    // convertir un pedido en cientos de llamadas al RPC.
+    const sigs = (await conn.getSignaturesForAddress(addr, { limit: 25 }, COMMITMENT))
+      .filter((s) => !s.err && s.blockTime != null && s.blockTime * 1000 >= e.from && s.blockTime * 1000 <= e.to)
+      .slice(0, 10);
     const found = await checkSigs(conn, sigs, e);
     if (found) return found;
   }
