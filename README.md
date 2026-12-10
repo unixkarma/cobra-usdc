@@ -108,10 +108,23 @@ Lo que está implementado hoy:
 
 Límites conocidos:
 
-- No hay límite de pedidos por dirección IP.
+- Hay un solo límite de pedidos: 60 por minuto por IP en `/api/*` y `/recibo`, con una regla del firewall de
+  Vercel. No está en el código: si despliegas tu propia copia, agrégalo.
+- Cuando la billetera quita la referencia de Solana Pay (Phantom lo hace al escanear el QR), el pago se reconoce por
+  su monto exacto. Eso no es prueba única: otra cotización podría terminar en los mismos decimales. Por eso ese
+  comprobante sale en ámbar y pide al comercio confirmar en su billetera. Con referencia, el pago cubre un solo cobro.
+- No hay base de datos, así que el mismo comprobante se puede volver a mostrar otro día, y un enlace de cobro se
+  puede pagar varias veces. El comercio debe mirar la fecha y la hora del pago. La solución de fondo es registrar el
+  primer uso de cada transacción (por ejemplo en un KV) o usar "transaction request" de Solana Pay.
+- El nombre y el símbolo de los otros tokens los elige su creador. Los que se hacen llamar USDC o SOL sin serlo se
+  bloquean, y el resto sale en el comprobante como "token no estándar". El semáforo depende de los datos de
+  CoinGecko, y la liquidez de un token se puede inflar con pools armados a propósito.
 - Si no se define `SOLANA_RPC_URL`, se usa el RPC público de Solana, que limita la cantidad de consultas.
 - El nombre del negocio lo escribe quien crea el cobro. El comprobante garantiza el pago a una billetera, no la
-  identidad del negocio, y no es una factura electrónica.
+  identidad del negocio, y no es una factura electrónica. Se limpian los caracteres invisibles, pero un nombre
+  puede imitar a otro con letras parecidas de otro alfabeto.
+- `npm audit` marca 4 vulnerabilidades moderadas que vienen de `@solana/web3.js` v1 (`jayson`, `uuid`,
+  `stream-json`). Cobra no usa esas partes, y corregirlas exige una versión nueva con cambios incompatibles.
 
 ## Tecnología
 
