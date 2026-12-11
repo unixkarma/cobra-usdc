@@ -2,16 +2,41 @@ import "server-only";
 
 const BASE = "https://pro-api.coingecko.com/api/v3";
 
+/** Error de CoinGecko con su código HTTP (404 = no conoce ese token; 429/5xx = reintentar). */
+export class CgError extends Error {
+  constructor(public status: number, path: string) {
+    super(`CoinGecko ${status} en ${path.split("?")[0]}`);
+  }
+}
+
 async function cg<T>(path: string, revalidateSeconds = 30): Promise<T> {
   const key = process.env.COINGECKO_API_KEY;
-  if (!key) throw new Error("Falta COINGECKO_API_KEY en .env");
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { "x-cg-pro-api-key": key, accept: "application/json" },
-    next: { revalidate: revalidateSeconds },
-  });
-  if (!res.ok) throw new Error(`CoinGecko ${res.status} en ${path.split("?")[0]}`);
+  if (!key) throw new Error("[config] Falta COINGECKO_API_KEY");
+  const get = () =>
+    fetch(`${BASE}${path}`, {
+      headers: { "x-cg-pro-api-key": key, accept: "application/json" },
+      next: { revalidate: revalidateSeconds },
+      signal: AbortSignal.timeout(6000),
+    });
+  let res = await get().catch(() => null);
+  // Un reintento corto ante fallas de red, 429 o 5xx; un 404 no se reintenta.
+  if (!res || res.status === 429 || res.status >= 500) {
+    await new Promise((r) => setTimeout(r, 300 + Math.random() * 500));
+    res = await get();
+  }
+  if (!res.ok) throw new CgError(res.status, path);
   return res.json() as Promise<T>;
 }
+
+/**
+ * Stablecoins reguladas, por dirección (nunca por nombre). Su emisor puede congelar saldos por orden
+ * legal y sus grandes tenedores son tesorerías y exchanges: eso se informa, no se trata como estafa.
+ * PYUSD y USDG no están porque su emisor puede además mover los tokens de cualquier cuenta.
+ */
+export const REGULATED_STABLES: Record<string, { symbol: string; issuer: string; peg: "usd" | "eur" }> = {
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { symbol: "USDT", issuer: "Tether", peg: "usd" },
+  HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr: { symbol: "EURC", issuer: "Circle", peg: "eur" },
+};
 
 /** Monedas locales que acepta un comercio. */
 export const FIATS = {
@@ -102,8 +127,14 @@ export type TokenCheck = {
 };
 
 /** Revisa un token de Solana con datos onchain de CoinGecko y le pone un semáforo. */
-export async function checkToken(mint: string, paymentUsd: number): Promise<TokenCheck> {
+export async function checkToken(
+  mint: string,
+  paymentUsd: number,
+  /** Lo leído en la cadena manda: CoinGecko no informa las autoridades de los tokens Token-2022. */
+  chain?: { freezeAuthority: boolean; mintAuthority: boolean },
+): Promise<TokenCheck> {
   const net = "/onchain/networks/solana/tokens";
+  const stable = REGULATED_STABLES[mint];
   const [tok, info] = await Promise.all([
     cg<{ data: { attributes: TokenAttrs } }>(`${net}/${mint}`, 60),
     cg<{ data: { attributes: InfoAttrs } }>(`${net}/${mint}/info`, 300).catch(() => null),
@@ -116,8 +147,8 @@ export async function checkToken(mint: string, paymentUsd: number): Promise<Toke
   const volume24hUsd = Number(a.volume_usd?.h24 ?? 0);
   const top10 = i?.holders?.distribution_percentage?.top_10;
   const top10Pct = top10 ? Number(top10) : null;
-  const mintAuthority = i?.mint_authority === "yes";
-  const freezeAuthority = i?.freeze_authority === "yes";
+  const mintAuthority = chain?.mintAuthority ?? i?.mint_authority === "yes";
+  const freezeAuthority = chain?.freezeAuthority ?? i?.freeze_authority === "yes";
   const honeypot = i?.is_honeypot === "yes";
   const gtScore = i?.gt_score ?? null;
 
@@ -128,14 +159,25 @@ export async function checkToken(mint: string, paymentUsd: number): Promise<Toke
 
   if (!priceUsd) red.push("No hay un precio confiable para este token.");
   if (honeypot) red.push("Está marcado como trampa: se puede comprar pero no vender.");
-  if (freezeAuthority) red.push("Su creador puede congelar los saldos: el comercio podría quedarse sin poder usarlo.");
-  if (mintAuthority) yellow.push("Su creador todavía puede fabricar más tokens, y eso puede bajar su precio.");
+  if (stable) {
+    if (freezeAuthority) yellow.push(`Su emisor (${stable.issuer}) puede congelar saldos, por ejemplo por una orden legal.`);
+  } else {
+    if (freezeAuthority) red.push("Su emisor puede congelar los saldos: el negocio podría quedarse sin poder usarlo.");
+    if (mintAuthority) yellow.push("Su emisor todavía puede fabricar más tokens, y eso puede bajar su precio.");
+  }
   if (liquidityUsd < 100_000) red.push(`Hay muy poca plata para cambiarlo (USD ${fmtUsd(liquidityUsd)}). El comercio podría no poder convertirlo a dólares.`);
   else if (liquidityUsd < 500_000) yellow.push(`Hay poca plata para cambiarlo (USD ${fmtUsd(liquidityUsd)}).`);
   if (paymentUsd > 0 && liquidityUsd > 0 && paymentUsd / liquidityUsd > 0.02)
     red.push("Este pago es demasiado grande para lo que se mueve este token: su precio se podría manipular o el negocio recibiría mucho menos al cambiarlo.");
-  if (top10Pct !== null && top10Pct > 80) red.push(`10 billeteras tienen el ${top10Pct.toFixed(0)} % del token: si venden, el precio se cae.`);
-  else if (top10Pct !== null && top10Pct > 50) yellow.push(`10 billeteras tienen el ${top10Pct.toFixed(0)} % del token.`);
+  // En una stablecoin regulada los grandes tenedores son tesorerías y exchanges: no se mide.
+  if (!stable && top10Pct !== null) {
+    // Ese 10 % mezcla exchanges y pools: solo es rojo si además la confianza de CoinGecko es baja.
+    const weak = gtScore === null || gtScore < 50;
+    if (top10Pct > 80 && weak) red.push(`10 billeteras tienen el ${top10Pct.toFixed(0)} % del token: si venden, el precio se cae.`);
+    else if (top10Pct > 50) yellow.push(`10 billeteras tienen el ${top10Pct.toFixed(0)} % del token (pueden ser exchanges o pools).`);
+  }
+  if (stable && priceUsd && stable.peg === "usd" && Math.abs(priceUsd - 1) > 0.01)
+    red.push(`Debería valer 1 dólar y hoy vale USD ${priceUsd.toFixed(3)}: perdió su paridad.`);
   if (gtScore !== null && gtScore < 30) yellow.push(`Puntaje de confianza bajo (${gtScore.toFixed(0)} de 100).`);
 
   // Volatilidad: si CoinGecko lo tiene listado, mirar cuánto se movió en 24 h.
@@ -149,7 +191,11 @@ export async function checkToken(mint: string, paymentUsd: number): Promise<Toke
       yellow.push(`Su precio se movió ${ch > 0 ? "+" : ""}${ch.toFixed(1)} % en las últimas 24 horas.`);
   }
   // El comercio recibe este token, no dólares.
-  yellow.push(`El negocio recibe ${a.symbol}, no dólares: si su precio baja, ese pago valdrá menos.`);
+  yellow.push(
+    stable
+      ? `El negocio recibe ${stable.symbol}, no dólares en el banco: vale lo que su emisor (${stable.issuer}) respalde.`
+      : `El negocio recibe ${a.symbol}, no dólares: si su precio baja, ese pago valdrá menos.`,
+  );
 
   const light: Light = red.length ? "rojo" : yellow.length ? "amarillo" : "verde";
   const reasons = red.length ? red.concat(yellow) : yellow.length ? yellow : ["Tiene liquidez suficiente y no muestra señales de riesgo."];

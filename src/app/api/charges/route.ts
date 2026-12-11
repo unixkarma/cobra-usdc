@@ -3,6 +3,7 @@ import { seal } from "@/lib/sign";
 import { isWalletAddress, parseAddress } from "@/lib/solana";
 import type { Charge } from "@/lib/types";
 import { clean } from "@/lib/policy";
+import { fmtFiat } from "@/lib/format";
 
 /** El comercio crea un cobro: devuelve el enlace para mandárselo al cliente. */
 export async function POST(req: Request) {
@@ -19,7 +20,8 @@ export async function POST(req: Request) {
   else if (!isWalletAddress(recipient))
     errors.push("Eso parece una cuenta de token o de un programa, no tu billetera. Copia la dirección principal de tu billetera.");
   if (!isFiat(fiat)) errors.push("Moneda no soportada.");
-  if (!(amount >= 0.01) || amount > 1_000_000_000) errors.push("El monto tiene que ser de al menos 0,01.");
+  if (!Number.isFinite(amount) || amount > 1_000_000_000) errors.push("El monto no es válido o es demasiado grande.");
+  else if (!(amount >= 0.01)) errors.push("El monto tiene que ser de al menos 0,01.");
   if (errors.length) return Response.json({ errors }, { status: 400 });
 
   const charge: Charge = {
@@ -33,5 +35,6 @@ export async function POST(req: Request) {
     createdAt: Date.now(),
   };
   const token = seal("c", charge);
-  return Response.json({ token, path: `/pagar/${token}` });
+  // El monto formateado vuelve al formulario para que el negocio vea exactamente qué va a cobrar.
+  return Response.json({ token, path: `/pagar/${token}`, amountLabel: fmtFiat(amount, fiat), concept: charge.concept });
 }

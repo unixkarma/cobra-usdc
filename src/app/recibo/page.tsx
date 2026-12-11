@@ -1,3 +1,4 @@
+import BigNumber from "bignumber.js";
 import { coinPriceAt } from "@/lib/coingecko";
 import { fmtFiat, fmtToken, short } from "@/lib/format";
 import { GRACE_MS } from "@/lib/policy";
@@ -9,7 +10,17 @@ import PrintButton from "./print-button";
 export const metadata = { title: "Comprobante de pago · Cobra" };
 
 const fmtDate = (ms: number) =>
-  new Date(ms).toLocaleString("es-EC", { dateStyle: "long", timeStyle: "medium", timeZone: "America/Guayaquil" });
+  `${new Date(ms).toLocaleString("es-EC", { dateStyle: "long", timeStyle: "medium", timeZone: "UTC" })} (hora UTC)`;
+
+/** "hace 3 minutos", "hace 2 días": lo primero que mira quien entrega el producto. */
+function ago(ms: number) {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 1) return "hace menos de un minuto";
+  if (m < 60) return `hace ${m} minuto${m === 1 ? "" : "s"}`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `hace ${h} hora${h === 1 ? "" : "s"}`;
+  return `hace ${Math.round(h / 24)} días`;
+}
 
 export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
   const sp = await searchParams;
@@ -32,7 +43,11 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
     mint: quote.token.mint,
     from: quote.quotedAt,
     to: quote.expiresAt + GRACE_MS,
-  }).catch(() => null);
+  }).catch((e) => {
+    console.error(JSON.stringify({ r: "recibo", sig: sig.slice(0, 8), err: (e as Error).message }));
+    return "error" as const;
+  });
+  if (v === "error") return <Problem text="La red de Solana no respondió. Recarga en unos segundos." />;
   if (!v) return <Problem text="Todavía no encontramos esta transacción finalizada en Solana. Espera unos segundos y recarga." />;
 
   const c = quote.charge;
@@ -40,9 +55,9 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
   const known = knownByMint(quote.token.mint, net);
   const late = v.blockTime !== null && v.blockTime * 1000 > quote.expiresAt + GRACE_MS;
   const marketAtPayment = known && v.blockTime ? await coinPriceAt(known.coinId, c.fiat, v.blockTime) : null;
-  const receivedTokens = Number(v.received) / 10 ** quote.token.decimals;
+  const receivedTokens = new BigNumber(v.received.toString()).shiftedBy(-quote.token.decimals).toFixed();
   const selfPay = v.sender === c.recipient || v.feePayer === c.recipient;
-  const recibido = `+${receivedTokens.toLocaleString("es-EC", { maximumFractionDigits: quote.token.decimals })} ${quote.token.symbol}`;
+  const recibido = `+${fmtToken(receivedTokens)} ${quote.token.symbol}`;
 
   // Panel "Cómo lo verificamos": cada línea es algo que el servidor comprobó recién, con su prueba.
   const checks: { ok: boolean; text: React.ReactNode }[] = [
@@ -71,7 +86,7 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
           { ok: v.hasReference, text: "Lleva la referencia única de este cobro." },
           {
             ok: v.ourReferences === 1,
-            text: "Paga un solo cobro: la misma transacción no se puede usar para dos comprobantes.",
+            text: "Corresponde a una sola cotización: esta transacción no sirve para comprobar otro cobro. Revisa la fecha: este mismo comprobante se puede abrir más de una vez.",
           },
         ]),
     {
@@ -105,6 +120,11 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
   const byAmount = v.matchedBy === "monto";
   // Un token que no es USDC ni SOL puede llamarse como quiera su creador (incluso "USDC").
   const nonStandard = !known && quote.token.mint !== null;
+
+  // Antigüedad del pago, calculada al abrir la página: un comprobante viejo mostrado de nuevo se nota enseguida.
+  // eslint-disable-next-line react-hooks/purity -- componente de servidor dinámico: la hora es la de cada apertura
+  const ageMs = v.blockTime ? Date.now() - v.blockTime * 1000 : null;
+  const old = ageMs !== null && ageMs > 60 * 60_000;
 
   const rows: [string, React.ReactNode][] = [
     ["Negocio (declarado)", c.merchant],
@@ -151,6 +171,19 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
         </p>
       </header>
 
+      {ageMs !== null && (
+        <p
+          className={`rounded-xl border p-4 text-center ${old ? "border-red-400/40 bg-red-500/15 text-red-100" : "border-white/10 bg-white/5"}`}
+        >
+          <span className="block text-2xl font-semibold">Pagado {ago(ageMs)}</span>
+          {old && (
+            <span className="mt-1 block text-sm">
+              Este pago no es de ahora. Si te lo muestran para llevarse algo hoy, no lo aceptes sin revisar tu billetera.
+            </span>
+          )}
+        </p>
+      )}
+
       {allOk && byAmount && (
         <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-100">
           La billetera del cliente quitó la referencia única del cobro, así que este pago se reconoció por su monto exacto.
@@ -195,7 +228,9 @@ export default async function Recibo({ searchParams }: PageProps<"/recibo">) {
       </dl>
 
       <p className="text-xs text-violet-200/60">
-        Precios: <a className="underline" href="https://www.coingecko.com/en/api">Data by CoinGecko API</a>.
+        Los pagos en Solana son públicos y permanentes: cualquiera puede ver las billeteras y el monto. Una captura de
+        pantalla no prueba nada: pide este enlace o mira tu billetera. Precios:{" "}
+        <a className="underline" href="https://www.coingecko.com/en/api">Data by CoinGecko API</a>.
       </p>
       <PrintButton />
     </div>

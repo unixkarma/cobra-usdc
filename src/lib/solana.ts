@@ -11,8 +11,31 @@ export { cluster, type Cluster };
  */
 const COMMITMENT = "finalized" as const;
 
+let conn: Connection | null = null;
+
+/**
+ * Una sola conexión por instancia, con tiempo límite por pedido y sin los reintentos automáticos
+ * de web3.js ante un 429 (esperan hasta 7,5 s y dejan colgada la página).
+ */
 export function connection() {
-  return new Connection(process.env.SOLANA_RPC_URL || clusterApiUrl(cluster()), COMMITMENT);
+  conn ??= new Connection(process.env.SOLANA_RPC_URL || clusterApiUrl(cluster()), {
+    commitment: COMMITMENT,
+    disableRetryOnRateLimit: true,
+    fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }),
+  });
+  return conn;
+}
+
+/** Una transacción finalizada no cambia: se guarda para no volver a pedirla en cada consulta. */
+const txCache = new Map<string, ParsedTransactionWithMeta | null>();
+async function getTx(c: Connection, signature: string) {
+  if (txCache.has(signature)) return txCache.get(signature)!;
+  const tx = await c.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: COMMITMENT });
+  if (tx) {
+    if (txCache.size > 2000) txCache.delete(txCache.keys().next().value!);
+    txCache.set(signature, tx);
+  }
+  return tx;
 }
 
 /** Tokens que se ofrecen como botones. "SOL" se paga nativo (sin mint). */
@@ -60,33 +83,82 @@ export function isWalletAddress(s: string) {
   return !!pk && PublicKey.isOnCurve(pk.toBytes());
 }
 
-/** Extensiones de Token-2022 que permiten quitarle o bloquearle el dinero al comercio. */
-const DANGEROUS_EXT: Record<string, string> = {
-  permanentDelegate: "Su creador puede quitarle los tokens al negocio después del pago.",
-  transferHook: "Cada transferencia pasa por un programa del creador, que puede bloquearla.",
-  defaultAccountState: "Las cuentas nuevas de este token nacen congeladas.",
-  nonTransferable: "Este token no se puede transferir.",
-  transferFeeConfig: "Cobra una comisión en cada transferencia: el negocio recibiría menos.",
-  pausableConfig: "Su creador puede pausar todas las transferencias.",
+type Ext = { extension: string; state?: Record<string, unknown> };
+type Finding = { level: "rojo" | "amarillo"; text: string };
+
+/**
+ * Extensiones de Token-2022: se mira su VALOR, no solo si existen. Por ejemplo, una comisión
+ * configurada en 0 no cobra nada, y un "transfer hook" sin programa no bloquea nada (PYUSD tiene ambos así).
+ */
+function extFinding(e: Ext): Finding | null {
+  const st = e.state ?? {};
+  switch (e.extension) {
+    case "permanentDelegate":
+      return st.delegate ? { level: "rojo", text: "El emisor puede mover o quemar los tokens de cualquier cuenta, también los del negocio después del pago." } : null;
+    case "transferHook":
+      if (st.programId) return { level: "rojo", text: "Cada transferencia pasa por un programa del emisor, que puede bloquearla." };
+      return st.authority ? { level: "amarillo", text: "El emisor podría activar más adelante un control sobre las transferencias." } : null;
+    case "transferFeeConfig": {
+      const fee = (st.newerTransferFee as { transferFeeBasisPoints?: number } | undefined)?.transferFeeBasisPoints ?? 0;
+      const old = (st.olderTransferFee as { transferFeeBasisPoints?: number } | undefined)?.transferFeeBasisPoints ?? 0;
+      if (fee > 0 || old > 0) return { level: "rojo", text: `Cobra una comisión de ${(Math.max(fee, old) / 100).toFixed(2)} % en cada transferencia: el negocio recibiría menos.` };
+      return st.transferFeeConfigAuthority ? { level: "amarillo", text: "Hoy no cobra comisión, pero el emisor podría empezar a cobrarla." } : null;
+    }
+    case "defaultAccountState":
+      return st.accountState === "frozen" ? { level: "rojo", text: "Las cuentas nuevas de este token nacen congeladas." } : null;
+    case "nonTransferable":
+      return { level: "rojo", text: "Este token no se puede transferir." };
+    case "pausableConfig":
+      if (st.paused) return { level: "rojo", text: "Las transferencias de este token están pausadas." };
+      return st.authority ? { level: "rojo", text: "El emisor puede pausar todas las transferencias." } : null;
+    // El monto visible se multiplica por un factor que cambia el emisor: el cobro saldría mal calculado.
+    case "scaledUiAmountConfig":
+    case "interestBearingConfig":
+      return { level: "rojo", text: "El emisor puede cambiar cuánto vale cada unidad: Cobra no puede calcular bien el monto." };
+    default:
+      return null;
+  }
+}
+
+export type MintSafety = {
+  ok: boolean;
+  decimals: number | null;
+  program: string | null;
+  /** Leídos en la cadena (CoinGecko no los informa para Token-2022). */
+  freezeAuthority: boolean;
+  mintAuthority: boolean;
+  problems: string[];
+  warnings: string[];
 };
 
-export type MintSafety = { ok: boolean; decimals: number | null; program: string | null; problems: string[] };
-
-/** Lee el mint directamente en la cadena: programa, decimales y extensiones peligrosas. */
+/** Lee el mint directamente en la cadena: programa, decimales, autoridades y extensiones. */
 export async function mintSafety(mint: string): Promise<MintSafety> {
+  const bad = (p: string, program: string | null = null): MintSafety => ({
+    ok: false, decimals: null, program, freezeAuthority: false, mintAuthority: false, problems: [p], warnings: [],
+  });
   const pk = parseAddress(mint);
-  if (!pk) return { ok: false, decimals: null, program: null, problems: ["La dirección del token no es válida."] };
+  if (!pk) return bad("La dirección del token no es válida.");
   const info = await connection().getParsedAccountInfo(pk);
   const v = info.value;
-  if (!v) return { ok: false, decimals: null, program: null, problems: ["Ese token no existe en esta red."] };
+  if (!v) return bad("Ese token no existe en esta red.");
   const program = v.owner.toBase58();
-  const data = v.data as { parsed?: { type?: string; info?: { decimals?: number; extensions?: { extension: string }[] } } };
+  const data = v.data as {
+    parsed?: { type?: string; info?: { decimals?: number; freezeAuthority?: string | null; mintAuthority?: string | null; extensions?: Ext[] } };
+  };
   if ((program !== TOKEN_PROGRAM && program !== TOKEN_2022_PROGRAM) || data.parsed?.type !== "mint")
-    return { ok: false, decimals: null, program, problems: ["Esa dirección no es un token."] };
-  const problems = (data.parsed.info?.extensions ?? [])
-    .map((e) => DANGEROUS_EXT[e.extension])
-    .filter((x): x is string => !!x);
-  return { ok: problems.length === 0, decimals: data.parsed.info?.decimals ?? null, program, problems };
+    return bad("Esa dirección no es un token.", program);
+  const pi = data.parsed.info ?? {};
+  const found = (pi.extensions ?? []).map(extFinding).filter((x): x is Finding => !!x);
+  const problems = found.filter((f) => f.level === "rojo").map((f) => f.text);
+  return {
+    ok: problems.length === 0,
+    decimals: pi.decimals ?? null,
+    program,
+    freezeAuthority: !!pi.freezeAuthority,
+    mintAuthority: !!pi.mintAuthority,
+    problems,
+    warnings: found.filter((f) => f.level === "amarillo").map((f) => f.text),
+  };
 }
 
 export function explorerTx(sig: string) {
@@ -179,7 +251,7 @@ export function verifyTx(tx: ParsedTransactionWithMeta, signature: string, e: Ex
 
 /** Comprobante: se pide exactamente la transacción del enlace (no se puede tapar con basura). */
 export async function verifySignature(signature: string, e: Expected): Promise<Verified | null> {
-  const tx = await connection().getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: COMMITMENT });
+  const tx = await getTx(connection(), signature);
   return tx ? verifyTx(tx, signature, e) : null;
 }
 
@@ -188,13 +260,24 @@ export async function verifySignature(signature: string, e: Expected): Promise<V
  * si no aparece, revisa los pagos recientes a la billetera del comercio buscando el monto exacto.
  */
 export async function findPayment(e: Expected): Promise<Verified | null> {
-  return (await findByReference(e)) ?? (await findByAmount(e));
+  const budget = { left: MAX_TX_PER_CHECK };
+  return (await findByReference(e, budget)) ?? (await findByAmount(e, budget));
 }
 
-async function checkSigs(conn: Connection, sigs: { signature: string }[], e: Expected): Promise<Verified | null> {
+type Sig = { signature: string; err: unknown; blockTime?: number | null };
+
+/** Solo las firmas sin error y dentro del plazo de la cotización (con 5 s de margen por el reloj de los bloques). */
+const inWindow = (e: Expected) => (s: Sig) =>
+  !s.err && (s.blockTime == null || (s.blockTime * 1000 >= e.from - 5000 && s.blockTime * 1000 <= e.to + 5000));
+
+/** Tope de transacciones a revisar por consulta: un pedido barato no debe costar cientos de llamadas al RPC. */
+const MAX_TX_PER_CHECK = 15;
+
+async function checkSigs(conn: Connection, sigs: Sig[], e: Expected, budget: { left: number }): Promise<Verified | null> {
   // Una por una: varios RPC gratuitos no aceptan pedidos en lote.
   for (const { signature } of sigs) {
-    const tx = await conn.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: COMMITMENT });
+    if (budget.left-- <= 0) return null;
+    const tx = await getTx(conn, signature);
     if (!tx) continue;
     const v = verifyTx(tx, signature, e);
     if (v.ok) return v;
@@ -202,18 +285,13 @@ async function checkSigs(conn: Connection, sigs: { signature: string }[], e: Exp
   return null;
 }
 
-async function findByReference(e: Expected): Promise<Verified | null> {
+async function findByReference(e: Expected, budget: { left: number }): Promise<Verified | null> {
   const conn = connection();
-  const ref = new PublicKey(e.reference);
-  let before: string | undefined;
-  for (let page = 0; page < 3; page++) {
-    const sigs = (await conn.getSignaturesForAddress(ref, { limit: 100, before }, COMMITMENT)).filter((s) => !s.err);
-    const found = await checkSigs(conn, sigs, e);
-    if (found) return found;
-    if (sigs.length < 100) return null;
-    before = sigs[sigs.length - 1].signature;
-  }
-  return null;
+  // El pago legítimo suele ser el primero con esta referencia: se revisan del más viejo al más nuevo.
+  const sigs = (await conn.getSignaturesForAddress(new PublicKey(e.reference), { limit: 100 }, COMMITMENT))
+    .filter(inWindow(e))
+    .reverse();
+  return checkSigs(conn, sigs, e, budget);
 }
 
 const ATA_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
@@ -227,19 +305,27 @@ function ata(owner: string, mint: string, program: string) {
 }
 
 /** Pagos recientes a la billetera (SOL) o a su cuenta de token (USDC y otros) dentro del plazo. */
-async function findByAmount(e: Expected): Promise<Verified | null> {
+async function findByAmount(e: Expected, budget: { left: number }): Promise<Verified | null> {
   const conn = connection();
+  // USDC vive en el programa de token clásico; para otros tokens no sabemos cuál, se miran los dos.
+  const usdc = e.mint !== null && Object.values(KNOWN.USDC.mint).includes(e.mint as never);
   const addrs = e.mint
-    ? [ata(e.recipient, e.mint, TOKEN_PROGRAM), ata(e.recipient, e.mint, TOKEN_2022_PROGRAM)]
+    ? usdc
+      ? [ata(e.recipient, e.mint, TOKEN_PROGRAM)]
+      : [ata(e.recipient, e.mint, TOKEN_PROGRAM), ata(e.recipient, e.mint, TOKEN_2022_PROGRAM)]
     : [new PublicKey(e.recipient)];
   for (const addr of addrs) {
-    // Solo las del plazo, y como mucho 10: una billetera con mucho movimiento no debe
-    // convertir un pedido en cientos de llamadas al RPC.
-    const sigs = (await conn.getSignaturesForAddress(addr, { limit: 25 }, COMMITMENT))
-      .filter((s) => !s.err && s.blockTime != null && s.blockTime * 1000 >= e.from && s.blockTime * 1000 <= e.to)
-      .slice(0, 10);
-    const found = await checkSigs(conn, sigs, e);
-    if (found) return found;
+    // Se pagina hacia atrás hasta el inicio del plazo (máx. 3 páginas), para que unos envíos
+    // basura de centavos no escondan el pago real; el tope de transacciones limita el costo.
+    let before: string | undefined;
+    for (let page = 0; page < 3; page++) {
+      const all = await conn.getSignaturesForAddress(addr, { limit: 100, before }, COMMITMENT);
+      const found = await checkSigs(conn, all.filter((s) => s.blockTime != null && inWindow(e)(s)), e, budget);
+      if (found) return found;
+      const last = all[all.length - 1];
+      if (all.length < 100 || !last?.blockTime || last.blockTime * 1000 < e.from || budget.left <= 0) break;
+      before = last.signature;
+    }
   }
   return null;
 }

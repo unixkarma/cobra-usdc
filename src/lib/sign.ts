@@ -39,8 +39,10 @@ export function open<T>(kind: "c" | "q", token: string): T {
   if (parts.length !== 3 || parts[0] !== KID) throw new Error("Enlace incompleto o de otra versión");
   const [, body, tag] = parts;
   const expected = mac(kind, body);
-  // Comparar el texto exacto evita que varias cadenas distintas valgan como el mismo sello.
-  const ok = tag === b64(expected) && timingSafeEqual(Buffer.from(tag, "base64url"), expected);
+  // Comparación en tiempo constante; además se exige la forma canónica del texto, para que
+  // varias cadenas distintas no valgan como el mismo sello.
+  const t = /^[A-Za-z0-9_-]{43}$/.test(tag) ? Buffer.from(tag, "base64url") : Buffer.alloc(0);
+  const ok = t.length === 32 && timingSafeEqual(t, expected) && b64(t) === tag;
   if (!ok) throw new Error("Enlace alterado o inválido");
   return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as T;
 }

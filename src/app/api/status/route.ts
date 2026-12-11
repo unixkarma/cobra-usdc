@@ -3,6 +3,8 @@ import { findPayment } from "@/lib/solana";
 import type { Quote } from "@/lib/types";
 import { GRACE_MS } from "@/lib/policy";
 
+export const maxDuration = 20;
+
 /** La página de pago pregunta cada pocos segundos si ya llegó el pago. */
 export async function GET(req: Request) {
   const q = new URL(req.url).searchParams.get("q") ?? "";
@@ -25,7 +27,7 @@ export async function GET(req: Request) {
     const late = paid.blockTime !== null && paid.blockTime * 1000 > quote.expiresAt + GRACE_MS;
     return Response.json({ paid: true, late, signature: paid.signature });
   } catch (e) {
-    console.error("[status]", (e as Error).message);
-    return Response.json({ paid: false, error: "No pudimos consultar la red ahora." }, { status: 502 });
+    console.error(JSON.stringify({ r: "status", ref: quote.reference.slice(0, 8), err: (e as Error).message }));
+    return Response.json({ paid: false, error: "No pudimos consultar la red ahora." }, { status: 503, headers: { "retry-after": "5" } });
   }
 }
