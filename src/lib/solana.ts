@@ -26,6 +26,16 @@ export function connection() {
   return conn;
 }
 
+let pub: Connection | null = null;
+function publicConnection() {
+  pub ??= new Connection(clusterApiUrl(cluster()), {
+    commitment: COMMITMENT,
+    disableRetryOnRateLimit: true,
+    fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }),
+  });
+  return pub;
+}
+
 /** Una transacción finalizada no cambia: se guarda para no volver a pedirla en cada consulta. */
 const txCache = new Map<string, ParsedTransactionWithMeta | null>();
 async function getTx(c: Connection, signature: string) {
@@ -251,7 +261,9 @@ export function verifyTx(tx: ParsedTransactionWithMeta, signature: string, e: Ex
 
 /** Comprobante: se pide exactamente la transacción del enlace (no se puede tapar con basura). */
 export async function verifySignature(signature: string, e: Expected): Promise<Verified | null> {
-  const tx = await getTx(connection(), signature);
+  let tx = await getTx(connection(), signature);
+  // Algunos RPC privados solo guardan el historial reciente: para un comprobante viejo se pregunta al público.
+  if (!tx && process.env.SOLANA_RPC_URL) tx = await getTx(publicConnection(), signature).catch(() => null);
   return tx ? verifyTx(tx, signature, e) : null;
 }
 
